@@ -1,0 +1,362 @@
+package com.technoplus.store
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.TimeUnit
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var swipeRefresh: SwipeRefreshLayout
+    private var pendingInstallFile: File? = null
+
+    companion object {
+        const val CHANNEL_DOWNLOADS = "techno_downloads"
+        const val CHANNEL_UPDATES = "techno_updates"
+        private const val REQ_NOTIF = 1001
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        createNotificationChannels()
+        requestNotificationPermission()
+        scheduleUpdateChecks()
+
+        swipeRefresh = findViewById(R.id.swipeRefresh)
+        webView = findViewById(R.id.webView)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            userAgentString = "$userAgentString TechnoPlusAPK/${BuildConfig.VERSION_NAME}"
+        }
+
+        webView.addJavascriptInterface(TechnoBridge(), "TechnoStore")
+
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return false
+                val host = uri.host ?: ""
+                val scheme = uri.scheme ?: ""
+
+                if (scheme == "http" || scheme == "https") {
+                    if (host == "techno-plus-store-feuz.vercel.app") {
+                        return false
+                    }
+                    // الروابط الخارجية (واتساب، GitHub، إلخ) تفتح برّه المتجر
+                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    return true
+                }
+
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    true
+                } catch (_: Exception) {
+                    true
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                swipeRefresh.isRefreshing = false
+            }
+        }
+
+        swipeRefresh.setColorSchemeColors(0xFF10B981.toInt())
+        swipeRefresh.setProgressBackgroundColorSchemeColor(0xFF1E293B.toInt())
+        swipeRefresh.setOnRefreshListener { webView.reload() }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    finish()
+                }
+            }
+        })
+
+        val targetUrl = intent?.getStringExtra("open_url") ?: BuildConfig.STORE_URL
+        webView.loadUrl(targetUrl)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val openUrl = intent.getStringExtra("open_url")
+        if (!openUrl.isNullOrBlank()) {
+            webView.loadUrl(openUrl)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val pending = pendingInstallFile
+        if (pending != null && pending.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                pendingInstallFile = null
+                launchInstaller(pending)
+            }
+        }
+    }
+
+    private fun createNotificationChannels() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val dl = NotificationChannel(
+                CHANNEL_DOWNLOADS,
+                "تحميل التطبيقات",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val up = NotificationChannel(
+                CHANNEL_UPDATES,
+                "إشعارات التحديثات",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            nm.createNotificationChannel(dl)
+            nm.createNotificationChannel(up)
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    REQ_NOTIF
+                )
+            }
+        }
+    }
+
+    private fun scheduleUpdateChecks() {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val periodic = PeriodicWorkRequestBuilder<UpdateCheckWorker>(6, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "techno_plus_update_check",
+            ExistingPeriodicWorkPolicy.KEEP,
+            periodic
+        )
+
+        val immediate = OneTimeWorkRequestBuilder<UpdateCheckWorker>()
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(this).enqueue(immediate)
+    }
+
+    private fun launchInstaller(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallFile = apkFile
+            runOnUiThread {
+                Toast.makeText(this, "فعّل خيار السماح بتثبيت التطبيقات ثم ارجع", Toast.LENGTH_LONG).show()
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+                startActivity(intent)
+            }
+            return
+        }
+
+        val apkUri = FileProvider.getUriForFile(
+            this,
+            "${applicationContext.packageName}.fileprovider",
+            apkFile
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(installIntent)
+    }
+
+    private fun downloadApkFile(urlStr: String, fileName: String) {
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.endsWith(".apk")) it else "$it.apk" }
+        val notifId = safeName.hashCode()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle("جاري تحميل $safeName")
+            .setContentText("0%")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setProgress(100, 0, true)
+
+        nm.notify(notifId, builder.build())
+
+        Thread {
+            try {
+                var currentUrl = urlStr
+                var conn: HttpURLConnection
+                var redirects = 0
+                while (true) {
+                    conn = URL(currentUrl).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 20000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("User-Agent", "TechnoPlusStore-Android")
+                    val code = conn.responseCode
+                    if (code in 300..399 && redirects < 8) {
+                        val loc = conn.getHeaderField("Location") ?: break
+                        currentUrl = URL(URL(currentUrl), loc).toString()
+                        conn.disconnect()
+                        redirects++
+                    } else {
+                        break
+                    }
+                }
+
+                if (conn.responseCode !in 200..299) {
+                    throw RuntimeException("HTTP ${conn.responseCode}")
+                }
+
+                val apkDir = File(cacheDir, "apks").apply { mkdirs() }
+                val outFile = File(apkDir, safeName)
+                val total = conn.contentLengthLong
+                var downloaded = 0L
+                var lastPct = -1
+
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var read: Int
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (total > 0) {
+                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct && pct % 4 == 0) {
+                                    lastPct = pct
+                                    builder.setProgress(100, pct, false)
+                                        .setContentText("$pct%")
+                                    nm.notify(notifId, builder.build())
+                                }
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+
+                nm.cancel(notifId)
+                runOnUiThread {
+                    Toast.makeText(this, "اكتمل التحميل — جاري فتح التثبيت", Toast.LENGTH_SHORT).show()
+                    launchInstaller(outFile)
+                }
+            } catch (e: Exception) {
+                nm.notify(
+                    notifId,
+                    NotificationCompat.Builder(this, CHANNEL_DOWNLOADS)
+                        .setSmallIcon(R.drawable.ic_launcher)
+                        .setContentTitle("فشل تحميل $safeName")
+                        .setContentText(e.message ?: "حاول مرة أخرى")
+                        .setOngoing(false)
+                        .setAutoCancel(true)
+                        .build()
+                )
+                runOnUiThread {
+                    Toast.makeText(this, "تعذر التحميل: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    inner class TechnoBridge {
+        @JavascriptInterface
+        fun getStoreVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun getInstalledVersion(pkg: String?): String {
+            if (pkg.isNullOrBlank()) return ""
+            return try {
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(pkg, 0)
+                }
+                info.versionName ?: ""
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun isInstalled(pkg: String?): Boolean = getInstalledVersion(pkg).isNotEmpty()
+
+        @JavascriptInterface
+        fun openApp(pkg: String?) {
+            if (pkg.isNullOrBlank()) return
+            val launch = packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                startActivity(launch)
+            } else {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "تعذر فتح التطبيق", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstall(url: String?, fileName: String?, slug: String?, version: String?) {
+            if (url.isNullOrBlank()) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "رابط التحميل غير متاح", Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
+            val finalName = fileName?.takeIf { it.isNotBlank() } ?: "${slug ?: "app"}-${version ?: "1"}.apk"
+            downloadApkFile(url, finalName)
+        }
+    }
+}
