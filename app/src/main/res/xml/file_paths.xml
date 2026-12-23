@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="apk_cache" path="apks/" />
     <files-path name="apk_files" path="apks/" />
+    <cache-path name="docs_cache" path="docs/" />
 </paths>

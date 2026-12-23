@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Message
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -68,12 +69,51 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
             userAgentString = "$userAgentString TechnoPlusAPK/${BuildConfig.VERSION_NAME}"
         }
 
         webView.addJavascriptInterface(TechnoBridge(), "TechnoStore")
 
-        webView.webChromeClient = WebChromeClient()
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val hit = view?.hitTestResult
+                val url = hit?.extra
+                if (!url.isNullOrBlank()) {
+                    handleExternalOrPdfUrl(url)
+                    return false
+                }
+                val tempWeb = WebView(this@MainActivity)
+                tempWeb.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        v: WebView?,
+                        req: WebResourceRequest?
+                    ): Boolean {
+                        req?.url?.toString()?.let { handleExternalOrPdfUrl(it) }
+                        return true
+                    }
+                }
+                val transport = resultMsg?.obj as? WebView.WebViewTransport
+                transport?.webView = tempWeb
+                resultMsg?.sendToTarget()
+                return true
+            }
+        }
+
+        webView.setDownloadListener { url, _, _, mimeType, _ ->
+            if (url.isNullOrBlank()) return@setDownloadListener
+            if (url.lowercase().contains(".pdf") || mimeType == "application/pdf") {
+                downloadAndOpenPdf(url)
+            } else {
+                handleExternalOrPdfUrl(url)
+            }
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
@@ -81,11 +121,19 @@ class MainActivity : AppCompatActivity() {
                 val scheme = uri.scheme ?: ""
 
                 if (scheme == "http" || scheme == "https") {
+                    val lowerPath = (uri.path ?: "").lowercase()
+                    if (lowerPath.endsWith(".pdf")) {
+                        downloadAndOpenPdf(uri.toString())
+                        return true
+                    }
                     if (host == "techno-plus-store-feuz.vercel.app") {
                         return false
                     }
                     // الروابط الخارجية (واتساب، GitHub، إلخ) تفتح برّه المتجر
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: Exception) {
+                    }
                     return true
                 }
 
@@ -217,6 +265,93 @@ class MainActivity : AppCompatActivity() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(installIntent)
+    }
+
+    private fun handleExternalOrPdfUrl(url: String) {
+        val uri = Uri.parse(url)
+        val lowerPath = (uri.path ?: "").lowercase()
+        if (lowerPath.endsWith(".pdf")) {
+            downloadAndOpenPdf(url)
+            return
+        }
+        if (uri.host == "techno-plus-store-feuz.vercel.app") {
+            webView.loadUrl(url)
+            return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun downloadAndOpenPdf(urlStr: String) {
+        val rawName = Uri.parse(urlStr).lastPathSegment?.takeIf { it.isNotBlank() } ?: "guide.pdf"
+        val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.lowercase().endsWith(".pdf")) it else "$it.pdf" }
+
+        runOnUiThread {
+            Toast.makeText(this, "جاري تجهيز ملف PDF...", Toast.LENGTH_SHORT).show()
+        }
+
+        Thread {
+            try {
+                var currentUrl = urlStr
+                var conn: HttpURLConnection
+                var redirects = 0
+                while (true) {
+                    conn = URL(currentUrl).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 20000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("User-Agent", "TechnoPlusStore-Android")
+                    val code = conn.responseCode
+                    if (code in 300..399 && redirects < 8) {
+                        val loc = conn.getHeaderField("Location") ?: break
+                        currentUrl = URL(URL(currentUrl), loc).toString()
+                        conn.disconnect()
+                        redirects++
+                    } else {
+                        break
+                    }
+                }
+                if (conn.responseCode !in 200..299) {
+                    throw RuntimeException("HTTP ${conn.responseCode}")
+                }
+                val docsDir = File(cacheDir, "docs").apply { mkdirs() }
+                val outFile = File(docsDir, safeName)
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                conn.disconnect()
+
+                val pdfUri = FileProvider.getUriForFile(
+                    this,
+                    "${applicationContext.packageName}.fileprovider",
+                    outFile
+                )
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(pdfUri, "application/pdf")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val chooser = Intent.createChooser(viewIntent, "افتح ملف PDF بواسطة").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runOnUiThread {
+                    try {
+                        startActivity(chooser)
+                    } catch (_: Exception) {
+                        Toast.makeText(this, "لا يوجد تطبيق لفتح ملفات PDF على جهازك", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "تعذر فتح ملف PDF: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun downloadApkFile(urlStr: String, fileName: String) {

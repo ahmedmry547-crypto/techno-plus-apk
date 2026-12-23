@@ -38,6 +38,8 @@ class UpdateCheckWorker(
             conn.disconnect()
 
             val prefs = ctx.getSharedPreferences("tp_updates", Context.MODE_PRIVATE)
+            val seenInitialized = prefs.getBoolean("seen_initialized", false)
+            val seenApps = (prefs.getStringSet("seen_apps", emptySet()) ?: emptySet()).toMutableSet()
             val arr = JSONArray(body)
 
             for (i in 0 until arr.length()) {
@@ -47,18 +49,42 @@ class UpdateCheckWorker(
                 val remoteVer = obj.optString("version")
                 val pkg = obj.optString("package_name")
 
-                if (slug.isBlank() || remoteVer.isBlank() || pkg.isBlank() || pkg == "null") continue
+                if (slug.isBlank()) continue
+
+                // 1) إشعار عند إضافة تطبيق جديد للمتجر
+                if (seenInitialized && !seenApps.contains(slug)) {
+                    sendAppNotification(
+                        slug = slug,
+                        notifId = ("new_$slug").hashCode(),
+                        title = "تطبيق جديد في تكنو بلس",
+                        text = "تمت إضافة $name الآن — اضغط للتفاصيل"
+                    )
+                }
+                seenApps.add(slug)
+
+                // 2) إشعار عند توفر تحديث لتطبيق متثبّت بالفعل
+                if (remoteVer.isBlank() || pkg.isBlank() || pkg == "null") continue
 
                 val installedVer = getInstalledVersion(pkg)
                 if (installedVer.isNotEmpty() && installedVer != remoteVer) {
                     val key = "notified_$slug"
                     val lastNotified = prefs.getString(key, "")
                     if (lastNotified != remoteVer) {
-                        sendUpdateNotification(slug, name, remoteVer)
+                        sendAppNotification(
+                            slug = slug,
+                            notifId = slug.hashCode(),
+                            title = "تحديث جديد متاح",
+                            text = "إصدار $remoteVer من $name جاهز للتحديث الآن"
+                        )
                         prefs.edit().putString(key, remoteVer).apply()
                     }
                 }
             }
+
+            prefs.edit()
+                .putBoolean("seen_initialized", true)
+                .putStringSet("seen_apps", seenApps)
+                .apply()
 
             Result.success()
         } catch (_: Exception) {
@@ -80,29 +106,29 @@ class UpdateCheckWorker(
         }
     }
 
-    private fun sendUpdateNotification(slug: String, appName: String, version: String) {
+    private fun sendAppNotification(slug: String, notifId: Int, title: String, text: String) {
         val intent = Intent(ctx, MainActivity::class.java).apply {
             putExtra("open_url", "${BuildConfig.STORE_URL}/app/$slug")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pi = PendingIntent.getActivity(
             ctx,
-            slug.hashCode(),
+            notifId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notif = NotificationCompat.Builder(ctx, MainActivity.CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("تحديث جديد متاح")
-            .setContentText("إصدار $version من $appName جاهز للتحديث الآن")
+            .setContentTitle(title)
+            .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
 
         try {
-            NotificationManagerCompat.from(ctx).notify(slug.hashCode(), notif)
+            NotificationManagerCompat.from(ctx).notify(notifId, notif)
         } catch (_: SecurityException) {
         }
     }
