@@ -18,6 +18,14 @@
         android:theme="@style/Theme.TechnoPlus"
         android:usesCleartextTraffic="false">
 
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="techno_updates" />
+
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_launcher" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -28,7 +36,34 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Deep Linking: فتح روابط تطبيقات متجر تكنو بلس مباشرة داخل التطبيق -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="techno-plus-store-feuz.vercel.app"
+                    android:pathPrefix="/app/" />
+                <data
+                    android:scheme="https"
+                    android:host="techno-plus-store-feuz.vercel.app"
+                    android:path="/apps" />
+                <data
+                    android:scheme="https"
+                    android:host="techno-plus-store-feuz.vercel.app"
+                    android:path="/" />
+            </intent-filter>
         </activity>
+
+        <service
+            android:name=".TechnoFirebaseService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"

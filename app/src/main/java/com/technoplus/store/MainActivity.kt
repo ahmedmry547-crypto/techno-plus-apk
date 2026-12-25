@@ -36,6 +36,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -63,6 +64,10 @@ class MainActivity : AppCompatActivity() {
         createNotificationChannels()
         requestNotificationPermission()
         scheduleUpdateChecks()
+        try {
+            FirebaseMessaging.getInstance().subscribeToTopic("all_users")
+        } catch (_: Exception) {
+        }
 
         swipeRefresh = findViewById(R.id.swipeRefresh)
         webView = findViewById(R.id.webView)
@@ -169,16 +174,30 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        val targetUrl = intent?.getStringExtra("open_url") ?: BuildConfig.STORE_URL
+        val targetUrl = resolveLaunchUrl(intent) ?: BuildConfig.STORE_URL
         webView.loadUrl(targetUrl)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        val openUrl = intent.getStringExtra("open_url")
+        setIntent(intent)
+        val openUrl = resolveLaunchUrl(intent)
         if (!openUrl.isNullOrBlank()) {
             webView.loadUrl(openUrl)
         }
+    }
+
+    private fun resolveLaunchUrl(intent: Intent?): String? {
+        if (intent == null) return null
+        val extraUrl = intent.getStringExtra("open_url")
+        if (!extraUrl.isNullOrBlank() && extraUrl.startsWith("https://techno-plus-store-feuz.vercel.app")) {
+            return extraUrl
+        }
+        val dataUri = intent.data
+        if (dataUri != null && dataUri.host == "techno-plus-store-feuz.vercel.app") {
+            return dataUri.toString()
+        }
+        return null
     }
 
     override fun onResume() {
@@ -476,6 +495,9 @@ class MainActivity : AppCompatActivity() {
     inner class TechnoBridge {
         @JavascriptInterface
         fun getStoreVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun getStoreVersionCode(): Int = BuildConfig.VERSION_CODE
 
         @JavascriptInterface
         fun getInstalledVersion(pkg: String?): String {

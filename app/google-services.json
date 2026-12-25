@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "193144404658",
+    "project_id": "techno-plus-store",
+    "storage_bucket": "techno-plus-store.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:193144404658:android:98e88053cdf869579827ab",
+        "android_client_info": {
+          "package_name": "com.technoplus.store"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBDsnnlW4MT_kpVoWC2uhZ9edPtQvM3qws"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
