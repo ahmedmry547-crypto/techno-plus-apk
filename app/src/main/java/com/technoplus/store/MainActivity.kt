@@ -532,6 +532,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun shareText(title: String?, text: String?) {
+            if (text.isNullOrBlank()) return
+            runOnUiThread {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, title ?: "متجر تكنو بلس")
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                val chooser = Intent.createChooser(sendIntent, "مشاركة التطبيق عبر")
+                startActivity(chooser)
+            }
+        }
+
+        @JavascriptInterface
         fun downloadAndInstall(url: String?, fileName: String?, slug: String?, version: String?) {
             if (url.isNullOrBlank()) {
                 runOnUiThread {

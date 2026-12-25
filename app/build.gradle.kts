@@ -12,8 +12,8 @@ android {
         applicationId = "com.technoplus.store"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
 
         buildConfigField("String", "STORE_URL", "\"https://techno-plus-store-feuz.vercel.app\"")
         buildConfigField("String", "SUPABASE_URL", "\"https://ggpyjehookdfcguafpvy.supabase.co\"")
